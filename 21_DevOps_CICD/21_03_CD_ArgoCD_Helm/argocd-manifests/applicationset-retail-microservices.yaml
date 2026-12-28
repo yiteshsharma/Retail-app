@@ -1,0 +1,115 @@
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: retail-microservices
+  namespace: argocd
+spec:
+  goTemplate: true
+  generators:
+    - list:
+        elements:
+          - service: catalog
+            environment: dev
+            namespace: retail-dev
+            chartPath: 21_DevOps_CICD/21_01_CI_github_actions_AWS_ECR/github-files/src/catalog/chart
+            wave: "1"
+          - service: carts
+            environment: dev
+            namespace: retail-dev
+            chartPath: 21_DevOps_CICD/21_01_CI_github_actions_AWS_ECR/github-files/src/cart/chart
+            wave: "1"
+          - service: checkout
+            environment: dev
+            namespace: retail-dev
+            chartPath: 21_DevOps_CICD/21_01_CI_github_actions_AWS_ECR/github-files/src/checkout/chart
+            wave: "1"
+          - service: orders
+            environment: dev
+            namespace: retail-dev
+            chartPath: 21_DevOps_CICD/21_01_CI_github_actions_AWS_ECR/github-files/src/orders/chart
+            wave: "1"
+          - service: ui
+            environment: dev
+            namespace: retail-dev
+            chartPath: 21_DevOps_CICD/21_01_CI_github_actions_AWS_ECR/github-files/src/ui/chart
+            wave: "2"
+          - service: catalog
+            environment: staging
+            namespace: retail-staging
+            chartPath: 21_DevOps_CICD/21_01_CI_github_actions_AWS_ECR/github-files/src/catalog/chart
+            wave: "1"
+          - service: carts
+            environment: staging
+            namespace: retail-staging
+            chartPath: 21_DevOps_CICD/21_01_CI_github_actions_AWS_ECR/github-files/src/cart/chart
+            wave: "1"
+          - service: checkout
+            environment: staging
+            namespace: retail-staging
+            chartPath: 21_DevOps_CICD/21_01_CI_github_actions_AWS_ECR/github-files/src/checkout/chart
+            wave: "1"
+          - service: orders
+            environment: staging
+            namespace: retail-staging
+            chartPath: 21_DevOps_CICD/21_01_CI_github_actions_AWS_ECR/github-files/src/orders/chart
+            wave: "1"
+          - service: ui
+            environment: staging
+            namespace: retail-staging
+            chartPath: 21_DevOps_CICD/21_01_CI_github_actions_AWS_ECR/github-files/src/ui/chart
+            wave: "2"
+          - service: catalog
+            environment: production
+            namespace: retail-production
+            chartPath: 21_DevOps_CICD/21_01_CI_github_actions_AWS_ECR/github-files/src/catalog/chart
+            wave: "1"
+          - service: carts
+            environment: production
+            namespace: retail-production
+            chartPath: 21_DevOps_CICD/21_01_CI_github_actions_AWS_ECR/github-files/src/cart/chart
+            wave: "1"
+          - service: checkout
+            environment: production
+            namespace: retail-production
+            chartPath: 21_DevOps_CICD/21_01_CI_github_actions_AWS_ECR/github-files/src/checkout/chart
+            wave: "1"
+          - service: orders
+            environment: production
+            namespace: retail-production
+            chartPath: 21_DevOps_CICD/21_01_CI_github_actions_AWS_ECR/github-files/src/orders/chart
+            wave: "1"
+          - service: ui
+            environment: production
+            namespace: retail-production
+            chartPath: 21_DevOps_CICD/21_01_CI_github_actions_AWS_ECR/github-files/src/ui/chart
+            wave: "2"
+  template:
+    metadata:
+      name: 'retail-{{.service}}-{{.environment}}'
+      namespace: argocd
+      annotations:
+        argocd.argoproj.io/sync-wave: '{{.wave}}'
+      labels:
+        retail-store/environment: '{{.environment}}'
+        retail-store/service: '{{.service}}'
+    spec:
+      project: default
+      source:
+        repoURL: '{{.repoURL}}'
+        targetRevision: main
+        path: '{{.chartPath}}'
+        helm:
+          valueFiles:
+            - values.yaml
+          parameters:
+            - name: environment
+              value: '{{.environment}}'
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: '{{.namespace}}'
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
+        syncOptions:
+          - CreateNamespace=true
