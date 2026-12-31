@@ -1,0 +1,109 @@
+name: Promote UI Image
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_environment:
+        description: Environment to promote to
+        required: true
+        type: choice
+        options:
+          - staging
+          - production
+      image_tag:
+        description: Exact image tag verified in the source environment
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: retail-ui-promotion-${{ inputs.target_environment }}
+  cancel-in-progress: false
+
+env:
+  GITOPS_REPOSITORY: ${{ vars.GITOPS_REPOSITORY || 'yiteshsharma/Retail-app-gitops' }}
+  AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+  ECR_REPOSITORY: ${{ vars.UI_ECR_REPOSITORY || 'retail-store/ui' }}
+  ROLE_ARN: ${{ vars.AWS_ROLE_TO_ASSUME }}
+  TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
+  EXPECTED_IMAGE_TAG: ${{ inputs.image_tag }}
+
+jobs:
+  create-promotion-pr:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.target_environment }}
+    steps:
+      - name: Validate promotion inputs
+        run: |
+          set -euo pipefail
+          case "$TARGET_ENVIRONMENT" in
+            staging) SOURCE_ENVIRONMENT=dev ;;
+            production) SOURCE_ENVIRONMENT=staging ;;
+            *) echo '::error::Invalid target environment.'; exit 1 ;;
+          esac
+          if [[ ! "$EXPECTED_IMAGE_TAG" =~ ^sha-[0-9a-f]{40}-run-[0-9]+-[0-9]+$ ]]; then
+            echo '::error::Enter the exact immutable UI image tag from the source environment.'
+            exit 1
+          fi
+          if [[ ! "$ROLE_ARN" =~ ^arn:aws:iam::([0-9]{12}):role/.+$ ]]; then
+            echo '::error::AWS_ROLE_TO_ASSUME must identify the AWS account that owns the UI ECR repository.'
+            exit 1
+          fi
+          echo "EXPECTED_REPOSITORY=${BASH_REMATCH[1]}.dkr.ecr.${AWS_REGION}.amazonaws.com/${ECR_REPOSITORY}" >> "$GITHUB_ENV"
+          echo "SOURCE_ENVIRONMENT=${SOURCE_ENVIRONMENT}" >> "$GITHUB_ENV"
+          echo "SOURCE_VALUES=gitops/charts/ui/values-${SOURCE_ENVIRONMENT}.yaml" >> "$GITHUB_ENV"
+          echo "TARGET_VALUES=gitops/charts/ui/values-${TARGET_ENVIRONMENT}.yaml" >> "$GITHUB_ENV"
+
+      - name: Checkout GitOps repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.GITOPS_REPOSITORY }}
+          ref: main
+          token: ${{ secrets.GITOPS_REPO_TOKEN }}
+          path: gitops
+
+      - name: Verify the source image
+        uses: mikefarah/yq@v4.45.1
+        with:
+          cmd: yq -e '.image.repository == strenv(EXPECTED_REPOSITORY) and .image.tag == strenv(EXPECTED_IMAGE_TAG)' "$SOURCE_VALUES"
+
+      - name: Copy the source image to target values
+        uses: mikefarah/yq@v4.45.1
+        with:
+          cmd: yq -i 'load(strenv(SOURCE_VALUES)).image as $source | .image.repository = $source.repository | .image.tag = $source.tag' "$TARGET_VALUES"
+
+      - name: Create promotion branch
+        id: promotion
+        working-directory: gitops
+        run: |
+          set -euo pipefail
+          TARGET_FILE="charts/ui/values-${TARGET_ENVIRONMENT}.yaml"
+          if git diff --quiet -- "$TARGET_FILE"; then
+            echo 'The target already references this image; no pull request is needed.'
+            echo 'created=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          BRANCH="promote/ui-${TARGET_ENVIRONMENT}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch -c "$BRANCH"
+          git add -- "$TARGET_FILE"
+          git commit -m "promote: update UI image in ${TARGET_ENVIRONMENT}"
+          git push origin "HEAD:refs/heads/${BRANCH}"
+          echo "branch=${BRANCH}" >> "$GITHUB_OUTPUT"
+          echo 'created=true' >> "$GITHUB_OUTPUT"
+
+      - name: Open promotion pull request
+        if: steps.promotion.outputs.created == 'true'
+        working-directory: gitops
+        env:
+          GH_TOKEN: ${{ secrets.GITOPS_REPO_TOKEN }}
+          PROMOTION_BRANCH: ${{ steps.promotion.outputs.branch }}
+        run: |
+          set -euo pipefail
+          gh pr create --repo "$GITOPS_REPOSITORY" --base main --head "$PROMOTION_BRANCH" \
+            --title "Promote UI to ${TARGET_ENVIRONMENT}" \
+            --body "Promote UI image ${EXPECTED_REPOSITORY}:${EXPECTED_IMAGE_TAG} from ${SOURCE_ENVIRONMENT} to ${TARGET_ENVIRONMENT}. Review and merge after validating the source environment."
